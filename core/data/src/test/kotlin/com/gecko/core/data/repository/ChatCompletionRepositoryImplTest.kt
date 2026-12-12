@@ -21,6 +21,33 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class ChatCompletionRepositoryImplTest {
+    @Test fun textOnlyModelsRejectImagesLocallyIncludingEarlierTurns() = runTest {
+        val id = configuredKey()
+        providerConfigRepository.saveModels(id, listOf(com.gecko.core.model.provider.ModelInfo(
+            ProviderId.OPENAI, "text-only", "Text only", 8192, true, false)))
+        val image = imageMessage()
+        val followUp = image.copy(id = "follow-up", content = "Explain more", attachmentImageBase64 = null)
+        repository.sendMessage(id, "text-only", listOf(image, followUp), false).test {
+            val error = awaitItem() as ChatEvent.Error
+            assertEquals(ErrorKind.ImagesNotSupported, error.error.kind)
+            assertEquals(id, error.error.configId)
+            awaitComplete()
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun imageCapableModelsStillReceiveImages() = runTest {
+        val id = configuredKey()
+        providerConfigRepository.saveModels(id, listOf(com.gecko.core.model.provider.ModelInfo(
+            ProviderId.OPENAI, "vision", "Vision", 8192, true, true)))
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"An image"},"finish_reason":"stop"}]}"""))
+        repository.sendMessage(id, "vision", listOf(imageMessage()), false).collect {}
+        assertTrue(server.takeRequest().body.readUtf8().contains("image_url"))
+    }
+
+    private fun imageMessage() = com.gecko.core.model.chat.ChatMessage("image", "chat",
+        com.gecko.core.model.chat.MessageRole.USER, "Describe this", java.time.Instant.EPOCH,
+        com.gecko.core.model.chat.MessageStatus.COMPLETE, attachmentImageBase64 = "aW1hZ2U=")
 
     @Test fun documentSourceReachesTheProviderWithPageLabels() = runTest {
         val id = configuredKey()

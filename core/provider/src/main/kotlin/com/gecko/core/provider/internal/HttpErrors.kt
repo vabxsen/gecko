@@ -3,11 +3,13 @@ package com.gecko.core.provider.internal
 import com.gecko.core.model.error.ErrorKind
 import com.gecko.core.model.error.GeckoError
 import com.gecko.core.model.error.GeckoException
+import com.gecko.core.network.InsecureEndpointException
 import com.gecko.core.network.sse.SseException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.net.UnknownServiceException
 import javax.net.ssl.SSLException
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -136,6 +138,8 @@ internal fun classifyProviderError(statusCode: Int?, detail: String?, cause: Thr
         statusCode == 400 -> ErrorKind.BadRequest
         statusCode != null && statusCode in 500..599 -> ErrorKind.ProviderOutage
         cause is EmptyProviderResponseException -> ErrorKind.EmptyResponse
+        // Checked before connectivity: it is also an IOException, but no network change will fix it.
+        cause.isInsecureEndpointRefusal() -> ErrorKind.InsecureEndpoint
         cause.isConnectivityFailure() -> ErrorKind.Offline
         // A provider that explained itself in its payload but named no status.
         cause is ProviderReportedException -> ErrorKind.Unknown
@@ -203,6 +207,15 @@ private val MODEL_WORDING = Regex(
     """model.{0,30}(not found|does not exist|unavailable|not supported|invalid)""",
     RegexOption.IGNORE_CASE,
 )
+
+/**
+ * A plain http:// request refused on this device: by our own interceptor, or by the platform's
+ * cleartext policy (OkHttp reports that as [UnknownServiceException] naming CLEARTEXT).
+ */
+internal fun Throwable?.isInsecureEndpointRefusal(): Boolean = generateSequence(this) { it.cause }.any {
+    it is InsecureEndpointException ||
+        (it is UnknownServiceException && it.message.orEmpty().contains("CLEARTEXT", ignoreCase = true))
+}
 
 /**
  * Whether the request never reached the provider at all. Deliberately excludes the provider's own

@@ -38,6 +38,8 @@ fun MermaidDiagram(source: String, isDark: Boolean, modifier: Modifier = Modifie
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                // Model-written diagrams must not fetch anything; the bundled asset needs no network.
+                settings.blockNetworkLoads = true
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 addJavascriptInterface(
                     object {

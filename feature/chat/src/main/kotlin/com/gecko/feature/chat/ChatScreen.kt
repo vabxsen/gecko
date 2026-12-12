@@ -256,14 +256,16 @@ private fun ChatContent(
             if (uiState.enabledProviders.isNotEmpty()) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (draftState.loaded && draftState.conversationId == uiState.currentConversationId) {
-                        key(draftRevision, uiState.currentConversationId) {
+                        key(draftRevision, uiState.currentConversationId, draftState.revision) {
+                            val editorId = uiState.currentConversationId
+                            val editorRevision = draftState.revision
                             MessageComposer(
                                 isGenerating = uiState.isGenerating,
                                 sendOnEnter = uiState.sendOnEnter,
-                                onSend = { text, image -> viewModel.sendMessage(text, image) },
-                                onSendDocument = { text, image, document -> viewModel.sendMessage(text, image, document) },
+                                onSend = { text, image -> viewModel.submitMessage(text, image) },
+                                onSendDocument = { text, image, document -> viewModel.submitMessage(text, image, document) },
                                 initialDraft = draftState.draft,
-                                onDraftChange = { viewModel.drafts.save(uiState.currentConversationId, it) },
+                                onDraftChange = { viewModel.drafts.save(editorId, it, editorRevision) },
                                 draftError = draftState.error,
                                 onStop = viewModel::stopGeneration,
                                 suggestedPrompt = suggestedPrompt,

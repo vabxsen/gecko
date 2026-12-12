@@ -1,0 +1,34 @@
+package com.gecko.core.common.net
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EndpointPolicyTest {
+    @Test fun selfHostedAddressesCountAsLocal() {
+        listOf("localhost", "127.0.0.1", "10.0.2.2", "192.168.1.20", "172.16.0.5", "172.31.255.1",
+            "169.254.3.4", "100.101.102.103", "::1", "[fe80::1]", "fd12:3456::1", "nas", "ollama.local",
+            "pc.lan", "box.home.arpa", "LOCALHOST.").forEach { assertTrue(it, EndpointPolicy.isLocalNetworkHost(it)) }
+    }
+
+    @Test fun publicAddressesDoNot() {
+        listOf("api.openai.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1", "2001:4860::8888",
+            "999.1.1.1", "", "evil.local.example.com").forEach { assertFalse(it, EndpointPolicy.isLocalNetworkHost(it)) }
+    }
+
+    @Test fun plainHttpIsAcceptedOnlyForTheLocalNetwork() {
+        assertNull(EndpointPolicy.validateBaseUrl(""))
+        assertNull(EndpointPolicy.validateBaseUrl("https://api.example.com/v1"))
+        assertNull(EndpointPolicy.validateBaseUrl(" http://192.168.1.20:11434/v1 "))
+        assertNull(EndpointPolicy.validateBaseUrl("http://[::1]:1234/v1"))
+        assertEquals(BaseUrlProblem.InsecureRemoteHost, EndpointPolicy.validateBaseUrl("http://api.example.com/v1"))
+    }
+
+    @Test fun incompleteAddressesAreRejected() {
+        listOf("api.example.com/v1", "ftp://example.com", "https://", "http//x", "not a url").forEach {
+            assertEquals(it, BaseUrlProblem.NotAUrl, EndpointPolicy.validateBaseUrl(it))
+        }
+    }
+}

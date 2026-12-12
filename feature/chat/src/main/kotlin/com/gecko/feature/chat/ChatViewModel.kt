@@ -1,6 +1,7 @@
 package com.gecko.feature.chat
 
 import com.gecko.core.model.chat.DocumentAttachment
+import com.gecko.core.model.chat.ChatDraft
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gecko.core.common.util.newId
@@ -26,6 +27,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -154,6 +156,19 @@ class ChatViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
     init {
+        val initialRevision = conversationRepository.dataRevision.value
+        viewModelScope.launch {
+            conversationRepository.dataRevision.collect { revision ->
+                if (revision != initialRevision) {
+                    generationJob?.cancel()
+                    generationJob?.join()
+                    currentConversationId.value = null
+                    editingMessageId.value = null
+                    activeError.value = null
+                    drafts.load(null)
+                }
+            }
+        }
         viewModelScope.launch {
             combine(providerConfigs, selection) { configs, selected ->
                 selected ?: return@combine null
@@ -185,7 +200,16 @@ class ChatViewModel @Inject constructor(
         editingMessageId.value = null
     }
 
-    fun sendMessage(text: String, attachmentImageBase64: String? = null, document: DocumentAttachment? = null): Boolean {
+    /** The composer waits for local persistence, not for the provider's response. */
+    suspend fun submitMessage(text: String, image: String?, document: DocumentAttachment? = null): Boolean {
+        val saved = CompletableDeferred<Boolean>()
+        if (!sendMessage(text, image, document) { saved.complete(true) }) return false
+        val completion = generationJob!!.invokeOnCompletion { saved.complete(false) }
+        return try { saved.await() } finally { completion.dispose() }
+    }
+
+    fun sendMessage(text: String, attachmentImageBase64: String? = null, document: DocumentAttachment? = null,
+        onPersisted: () -> Unit = {}): Boolean {
         if (isGenerating.value || loadingModelConfigIds.value.isNotEmpty()) return false
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachmentImageBase64 == null && document == null) return false
@@ -202,10 +226,18 @@ class ChatViewModel @Inject constructor(
             return false
         }
 
+        val draftId = currentConversationId.value
+        val revision = conversationRepository.dataRevision.value
         runGeneration(configId) {
             val providerId = resolveProviderId(configId) ?: return@runGeneration flowOf(unresolvedProviderError())
-            val conversationId = currentConversationId.value
-                ?: conversationRepository.createConversation(providerId, modelId).id.also { currentConversationId.value = it; drafts.load(it) }
+            val model = providerConfigRepository.observeModels(configId).first().find { it.modelId == modelId }
+            val priorHistory = draftId?.let { conversationRepository.observeMessages(it).first() }.orEmpty()
+            if (model?.supportsImages == false && (attachmentImageBase64 != null ||
+                    priorHistory.any { it.attachmentImageBase64 != null })) {
+                return@runGeneration flowOf(ChatEvent.Error(GeckoError(ErrorKind.ImagesNotSupported, configId = configId)))
+            }
+            if (revision != conversationRepository.dataRevision.value) return@runGeneration flowOf()
+            val conversationId = draftId ?: conversationRepository.createConversation(providerId, modelId).id
 
             val history = conversationRepository.observeMessages(conversationId).first()
             val userMessage = ChatMessage(
@@ -219,6 +251,13 @@ class ChatViewModel @Inject constructor(
                 document = document,
             )
             conversationRepository.saveMessage(userMessage)
+            if (revision != conversationRepository.dataRevision.value) return@runGeneration flowOf()
+            drafts.save(draftId, ChatDraft(), revision)
+            onPersisted()
+            if (draftId == null) {
+                currentConversationId.value = conversationId
+                drafts.load(conversationId)
+            }
             maybeAutoTitle(conversationId, history, trimmed.ifBlank { document?.name ?: "Image attachment" })
 
             sendChatMessageUseCase(conversationId, configId, providerId, modelId, history + userMessage, streaming = uiState.value.streamingEnabled)

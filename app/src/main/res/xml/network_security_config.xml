@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!--
+        Self-hosted servers on the user's own network (Ollama, LM Studio) usually only speak
+        http://, and Android can't express "private addresses" here, so cleartext is allowed at
+        the platform level. OkHttpClientProvider refuses http:// to any host outside the local
+        network before a request is sent, so keys never cross the internet unencrypted.
+    -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>

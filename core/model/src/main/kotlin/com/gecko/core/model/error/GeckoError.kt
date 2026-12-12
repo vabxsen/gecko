@@ -20,10 +20,17 @@ enum class ErrorKind(val wireName: String) {
     RateLimited("RATE_LIMITED"),
     QuotaExhausted("QUOTA_EXHAUSTED"),
     ModelUnavailable("MODEL_UNAVAILABLE"),
+    ImagesNotSupported("IMAGES_NOT_SUPPORTED"),
     ContextTooLong("CONTEXT_TOO_LONG"),
     BadRequest("BAD_REQUEST"),
     ProviderOutage("PROVIDER_OUTAGE"),
     Offline("OFFLINE"),
+
+    /** The device is online but a custom server didn't answer: wrong address, or it isn't running. */
+    ServerUnreachable("SERVER_UNREACHABLE"),
+
+    /** A custom address used plain http:// outside the local network, so nothing was sent. */
+    InsecureEndpoint("INSECURE_ENDPOINT"),
     SafetyBlocked("SAFETY_BLOCKED"),
 
     /** The answer hit the model's length limit. A note on a real reply, not a failed one. */
@@ -61,6 +68,8 @@ data class GeckoError(
     /** Which saved key this concerns, so a fix button can open the right screen. */
     val configId: String? = null,
     val providerLabel: String? = null,
+    /** The custom server this concerns, when the connection uses one. Not persisted. */
+    val endpointHost: String? = null,
 ) {
     /** Whether sending the same request again could plausibly succeed. */
     val isRetryable: Boolean
@@ -68,6 +77,7 @@ data class GeckoError(
             ErrorKind.RateLimited,
             ErrorKind.ProviderOutage,
             ErrorKind.Offline,
+            ErrorKind.ServerUnreachable,
             ErrorKind.EmptyResponse,
             -> true
             else -> false

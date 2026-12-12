@@ -92,6 +92,15 @@ fun GeckoError.copyForUser(): ErrorCopy {
             shortLabel = "Model unavailable",
         )
 
+        ErrorKind.ImagesNotSupported -> ErrorCopy(
+            title = "This connection can't read images",
+            explanation = "The selected model only accepts text. Remove the image or use a connection " +
+                "that supports images. If an earlier message contains an image, start a new text chat.",
+            fix = ErrorFix.None,
+            fixLabel = null,
+            shortLabel = "Images unsupported",
+        )
+
         ErrorKind.ContextTooLong -> ErrorCopy(
             title = "This conversation is too long",
             explanation = "The chat has outgrown what this model can hold in mind at once. Start " +
@@ -120,11 +129,30 @@ fun GeckoError.copyForUser(): ErrorCopy {
 
         ErrorKind.Offline -> ErrorCopy(
             title = "No internet connection",
-            explanation = "Gecko couldn't reach $provider. Check your Wi-Fi or mobile data, then " +
-                "try again.",
+            explanation = "Gecko couldn't reach ${endpointHost ?: provider}. Check your Wi-Fi or mobile " +
+                "data, then try again.",
             fix = ErrorFix.Retry,
             fixLabel = "Try again",
             shortLabel = "Offline",
+        )
+
+        ErrorKind.ServerUnreachable -> ErrorCopy(
+            title = "Couldn't reach ${endpointHost ?: "your server"}",
+            explanation = "The server at this connection's custom address didn't answer. Check that " +
+                "it's running and the address is right, and that this phone is on the same network.",
+            fix = ErrorFix.Retry,
+            fixLabel = "Try again",
+            shortLabel = "Server unreachable",
+        )
+
+        ErrorKind.InsecureEndpoint -> ErrorCopy(
+            title = "This address isn't secure",
+            explanation = "Gecko only uses http:// for servers on your own network, so your key " +
+                "never crosses the internet unencrypted. Change ${endpointHost ?: "the custom address"} " +
+                "to an https:// address.",
+            fix = ErrorFix.OpenProviderKey,
+            fixLabel = "Edit address",
+            shortLabel = "Insecure address",
         )
 
         ErrorKind.SafetyBlocked -> ErrorCopy(

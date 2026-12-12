@@ -47,6 +47,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +96,8 @@ internal fun AddProviderContent(
     var keyVisible by remember { mutableStateOf(false) }
     var chooseProvider by remember { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
+    // The address lives under Advanced settings; a rejected one must not stay hidden there.
+    LaunchedEffect(state.baseUrlError) { if (state.baseUrlError != null) advanced = true }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val compact = WindowInsets.isImeVisible || maxHeight < 500.dp
         val connect = { keyboard?.hide(); onConnect() }
@@ -205,6 +208,10 @@ internal fun AddProviderContent(
                             if (state.selectedProviderId == ProviderId.OPENAI) {
                                 OutlinedTextField(state.baseUrlOverride, onUrlChange, Modifier.fillMaxWidth(),
                                     label = { Text("Custom base URL") }, singleLine = true, enabled = !state.isSaving,
+                                    isError = state.baseUrlError != null,
+                                    supportingText = if (state.baseUrlError != null) {
+                                        { Text(state.baseUrlError) }
+                                    } else null,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                             }
                         }

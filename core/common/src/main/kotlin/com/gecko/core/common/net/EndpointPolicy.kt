@@ -1,0 +1,72 @@
+package com.gecko.core.common.net
+
+import java.net.InetAddress
+import java.net.URI
+
+/** Why a custom base URL can't be saved. */
+enum class BaseUrlProblem {
+    /** Not an absolute http(s) address with a host. */
+    NotAUrl,
+
+    /** Plain http:// to a host outside the user's own network — the key would cross the internet unencrypted. */
+    InsecureRemoteHost,
+}
+
+/**
+ * Where an API key may travel over plain http://.
+ *
+ * Self-hosted servers (Ollama, LM Studio, a llama.cpp box) usually speak only http:// on the local
+ * network, and refusing them outright made custom base URLs useless for exactly the people who
+ * need them. Anything that could be on the public internet still has to use https://. The check
+ * is purely lexical: resolving a name to decide would itself leak it, and a public name can point
+ * at a private address anyway.
+ */
+object EndpointPolicy {
+
+    private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
+    private val LOCAL_SUFFIXES = listOf(".localhost", ".local", ".lan", ".home.arpa", ".internal")
+
+    fun isLocalNetworkHost(rawHost: String): Boolean {
+        val host = rawHost.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase()
+        if (host.isEmpty()) return false
+        if (host == "localhost" || LOCAL_SUFFIXES.any(host::endsWith)) return true
+        if (IPV4.matches(host)) return isPrivateIpv4(host)
+        // A literal never triggers a DNS lookup; anything with a colon here can only be one.
+        if (':' in host) return isPrivateIpv6(host)
+        // A single-label name ("nas", "gaming-pc") only resolves on the local network.
+        return '.' !in host
+    }
+
+    /** Null when [rawUrl] is blank (meaning "use the default") or safe to use. */
+    fun validateBaseUrl(rawUrl: String): BaseUrlProblem? {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return null
+        val uri = runCatching { URI(url) }.getOrNull() ?: return BaseUrlProblem.NotAUrl
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return BaseUrlProblem.NotAUrl
+        return when (uri.scheme?.lowercase()) {
+            "https" -> null
+            "http" -> if (isLocalNetworkHost(host)) null else BaseUrlProblem.InsecureRemoteHost
+            else -> BaseUrlProblem.NotAUrl
+        }
+    }
+
+    private fun isPrivateIpv4(host: String): Boolean {
+        val octets = host.split('.').map { it.toInt() }
+        if (octets.any { it > 255 }) return false
+        val (a, b) = octets
+        return a == 127 || a == 10 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254) ||
+            // Carrier-grade NAT range, which is also where Tailscale puts its devices.
+            (a == 100 && b in 64..127)
+    }
+
+    private fun isPrivateIpv6(host: String): Boolean {
+        val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+        val first = address.address.first().toInt() and 0xFF
+        return address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress ||
+            // Unique local addresses, fc00::/7 — IPv6's equivalent of 192.168.x.x.
+            (address.address.size == 16 && first and 0xFE == 0xFC)
+    }
+}

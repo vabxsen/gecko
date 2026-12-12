@@ -20,9 +20,55 @@ class MessageComposerTest {
     @get:Rule
     val compose = createComposeRule()
 
+    @Test fun draftStaysVisibleUntilPersistenceFinishes() {
+        val saved = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        compose.setContent {
+            MaterialTheme {
+                MessageComposer(false, true, onSend = { _, _ -> saved.await() }, onStop = {},
+                    initialDraft = com.gecko.core.model.chat.ChatDraft("Wait for saving"))
+            }
+        }
+        compose.onNodeWithContentDescription("Send message").performClick()
+        compose.onNodeWithText("Wait for saving").assertExists()
+        compose.runOnIdle { saved.complete(true) }
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("")
+    }
+
+    @Test fun failedPersistenceKeepsTheDraftAndAllowsRetry() {
+        val saved = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        var sends = 0
+        compose.setContent {
+            MaterialTheme {
+                MessageComposer(false, true, onSend = { _, _ -> sends++; saved.await() }, onStop = {},
+                    initialDraft = com.gecko.core.model.chat.ChatDraft("Keep this"))
+            }
+        }
+        compose.onNodeWithContentDescription("Send message").performClick()
+        compose.runOnIdle { saved.complete(false) }
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("Keep this")
+        compose.onNodeWithContentDescription("Send message").performClick()
+        compose.runOnIdle { assertEquals(2, sends) }
+    }
+
+    @Test fun mountingAndDisposingAnEditorDoesNotWriteAnOldDraft() {
+        val visible = mutableStateOf(true)
+        var writes = 0
+        compose.setContent {
+            if (visible.value) MaterialTheme {
+                MessageComposer(false, true, onSend = { _, _ -> false }, onStop = {},
+                    initialDraft = com.gecko.core.model.chat.ChatDraft("Stale draft"),
+                    onDraftChange = { writes++ })
+            }
+        }
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle { assertEquals(0, writes) }
+    }
+
     @Test fun restoresDocumentAndKeepsItWhenSendIsRejected() {
         val source = com.gecko.core.model.chat.DocumentAttachment("notes.pdf", "[Page 1] Source", 1)
-        var saved = com.gecko.core.model.chat.ChatDraft()
+        var saved = com.gecko.core.model.chat.ChatDraft("Question", document = source)
         var sent: com.gecko.core.model.chat.DocumentAttachment? = null
         compose.setContent {
             MaterialTheme {

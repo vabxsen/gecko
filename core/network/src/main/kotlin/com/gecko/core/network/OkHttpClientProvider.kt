@@ -1,6 +1,9 @@
 package com.gecko.core.network
 
+import com.gecko.core.common.net.EndpointPolicy
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 
@@ -19,8 +22,20 @@ object OkHttpClientProvider {
         .writeTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
+        .addInterceptor(localCleartextOnlyInterceptor())
         .addInterceptor(redactingLoggingInterceptor())
         .build()
+
+    /**
+     * The platform allows cleartext so self-hosted servers on the user's network can work; this
+     * is what keeps that from extending to the internet. It runs before any byte is sent, so a
+     * key aimed at a public http:// address never leaves the device.
+     */
+    internal fun localCleartextOnlyInterceptor() = Interceptor { chain ->
+        val url = chain.request().url
+        if (!url.isHttps && !EndpointPolicy.isLocalNetworkHost(url.host)) throw InsecureEndpointException(url.host)
+        chain.proceed(chain.request())
+    }
 
     private fun redactingLoggingInterceptor(): HttpLoggingInterceptor =
         HttpLoggingInterceptor().apply {
@@ -30,3 +45,7 @@ object OkHttpClientProvider {
             redactHeader("x-goog-api-key")
         }
 }
+
+/** A plain http:// request to a host outside the local network, refused before sending. */
+class InsecureEndpointException(val host: String) :
+    IOException("Refused to send a request to $host over plain http://")

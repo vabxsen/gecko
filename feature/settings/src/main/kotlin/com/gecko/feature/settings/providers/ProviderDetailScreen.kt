@@ -108,8 +108,9 @@ fun ProviderDetailScreen(onBack: () -> Unit, modifier: Modifier = Modifier,
                                 Text("Save name")
                             }
                             if (state.providerId == ProviderId.OPENAI) {
-                                OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), label = { Text("Custom base URL") },
-                                    supportingText = { Text("Leave blank to use OpenAI.") }, singleLine = true,
+                                OutlinedTextField(baseUrl, { baseUrl = it; viewModel.clearBaseUrlError() }, Modifier.fillMaxWidth(),
+                                    label = { Text("Custom base URL") }, isError = state.baseUrlError != null,
+                                    supportingText = { Text(state.baseUrlError ?: "Leave blank to use OpenAI.") }, singleLine = true,
                                     shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                                 GeckoTextButton(onClick = { viewModel.setBaseUrlOverride(baseUrl) },
                                     enabled = baseUrl.trim() != state.baseUrlOverride.orEmpty()) { Text("Save URL") }

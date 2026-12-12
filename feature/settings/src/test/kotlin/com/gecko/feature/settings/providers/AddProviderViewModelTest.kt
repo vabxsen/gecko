@@ -73,6 +73,23 @@ class AddProviderViewModelTest {
         assertEquals("https://api.moonshot.ai/v1", vm.uiState.value.baseUrlOverride)
     }
 
+    @Test fun plainHttpToAPublicHostIsRejectedBeforeAnythingIsSaved() = runTest {
+        val providers = FakeProviderConfigRepository()
+        val vm = viewModel(providers)
+        vm.updateApiKey("sk-generic")
+        vm.selectOption(ADD_PROVIDER_OPTIONS.first { it.label == "OpenAI" })
+        vm.updateBaseUrlOverride("http://api.example.com/v1")
+        var saved = false
+        vm.save { saved = true }
+        advanceUntilIdle()
+        assertFalse(saved)
+        assertNotNull(vm.uiState.value.baseUrlError)
+        assertTrue(providers.observeAll().first().isEmpty())
+
+        vm.updateBaseUrlOverride("http://192.168.1.20:11434/v1")
+        assertNull(vm.uiState.value.baseUrlError)
+    }
+
     @Test fun pasteAndConnectSetsAVerifiedModelAndNavigatesOnce() = runTest {
         val providers = FakeProviderConfigRepository()
         val preferences = FakeUserPreferencesRepository(UserPreferences(defaultProviderConfigId = "old", defaultModelId = "old-model"))
