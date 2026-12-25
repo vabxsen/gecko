@@ -2,7 +2,7 @@
 
 **Any AI model. Your own key.**
 
-Gecko is a native Android chat app for AI models. Paste an API key and it finds a model that really answers, then you can start chatting. Your chats, keys and settings stay on your phone.
+Gecko is a native Android chat app for AI models. Paste an API key and it finds a model that really answers, then you can start chatting. There's no Gecko account: chats, keys and settings are saved on your phone, and messages go only to the AI service you connect.
 
 [**Download the latest APK**](https://github.com/vabxsen/gecko/releases/latest) · Android 8.0 or later
 
