@@ -124,6 +124,18 @@ class ConnectProviderUseCaseTest {
         assertEquals(20_000, testScheduler.currentTime)
     }
 
+    @Test fun aLocalServerGetsTimeToLoadItsModelAndIsNotReportedAsOffline() = runTest {
+        val providers = FakeProviderConfigRepository()
+        val id = providers.addProvider(ProviderId.OPENAI, "Home server").getOrThrow()
+        providers.setBaseUrlOverride(id, "http://192.168.1.20:11434/v1")
+        val chat = Chat(listOf(fast)).apply { hang = true }
+        val error = (ConnectProviderUseCase(chat, providers, FakeUserPreferencesRepository())(id)
+            .exceptionOrNull() as GeckoException).error
+        assertEquals(ErrorKind.ServerUnreachable, error.kind)
+        assertEquals("192.168.1.20", error.endpointHost)
+        assertEquals(60_000, testScheduler.currentTime)
+    }
+
     @Test fun cancellationIsNotReportedAsAConnectionFailure() = runTest {
         val providers = FakeProviderConfigRepository()
         val id = providers.addProvider(ProviderId.OPENAI, "OpenAI").getOrThrow()

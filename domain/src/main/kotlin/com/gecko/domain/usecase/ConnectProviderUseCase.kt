@@ -1,5 +1,6 @@
 package com.gecko.domain.usecase
 
+import com.gecko.core.common.net.EndpointPolicy
 import com.gecko.core.model.chat.ChatEvent
 import com.gecko.core.model.chat.ChatMessage
 import com.gecko.core.model.chat.MessageRole
@@ -31,7 +32,12 @@ class ConnectProviderUseCase @Inject constructor(
     private val providers: ProviderConfigRepository,
     private val preferences: UserPreferencesRepository,
 ) {
-    suspend operator fun invoke(configId: String, activate: Boolean = true): Result<ModelInfo> = try {
+    suspend operator fun invoke(configId: String, activate: Boolean = true): Result<ModelInfo> {
+        val localHost = EndpointPolicy.localHostOf(providers.observe(configId).first()?.baseUrlOverride)
+        return connect(configId, activate, localHost)
+    }
+
+    private suspend fun connect(configId: String, activate: Boolean, localHost: String?): Result<ModelInfo> = try {
         withTimeout(90_000) {
             providers.setConnectionStatus(configId, ConnectionStatus.Testing)
             val config = providers.observe(configId).first()
@@ -43,7 +49,8 @@ class ConnectProviderUseCase @Inject constructor(
             var lastError = GeckoError(ErrorKind.ModelUnavailable)
             for (model in candidates) {
                 var hasContent = false
-                val terminal = withTimeoutOrNull(20_000) {
+                // A self-hosted server may first have to load the model from disk.
+                val terminal = withTimeoutOrNull(if (localHost != null) 60_000 else 20_000) {
                     chat.sendMessage(configId, model.modelId, listOf(PROBE_MESSAGE), stream = model.supportsStreaming)
                         .firstOrNull { event ->
                             if (event is ChatEvent.ContentDelta && event.text.isNotBlank()) hasContent = true
@@ -62,7 +69,7 @@ class ConnectProviderUseCase @Inject constructor(
                     return@withTimeout Result.success(model)
                 }
                 if (terminal == null) {
-                    lastError = GeckoError(ErrorKind.Offline, "The model did not finish responding in time.")
+                    lastError = timeoutError(localHost, "The model did not finish responding in time.")
                     continue
                 }
                 lastError = (terminal as? ChatEvent.Error)?.error ?: GeckoError(ErrorKind.EmptyResponse)
@@ -75,7 +82,7 @@ class ConnectProviderUseCase @Inject constructor(
             throw GeckoException(lastError)
         }
     } catch (timeout: TimeoutCancellationException) {
-        failure(configId, GeckoError(ErrorKind.Offline, "The provider took too long to respond. Try again."))
+        failure(configId, timeoutError(localHost, "The provider took too long to respond. Try again."))
     } catch (cancelled: CancellationException) {
         withContext(NonCancellable) {
             providers.setConnectionStatus(configId, ConnectionStatus.Untested)
@@ -84,6 +91,10 @@ class ConnectProviderUseCase @Inject constructor(
     } catch (error: Exception) {
         failure(configId, (error as? GeckoException)?.error ?: GeckoError(ErrorKind.Unknown, error.message))
     }
+
+    private fun timeoutError(localHost: String?, detail: String) =
+        if (localHost != null) GeckoError(ErrorKind.ServerUnreachable, detail, endpointHost = localHost)
+        else GeckoError(ErrorKind.Offline, detail)
 
     private suspend fun failure(configId: String, error: GeckoError): Result<ModelInfo> {
         val contextual = error.copy(configId = configId)

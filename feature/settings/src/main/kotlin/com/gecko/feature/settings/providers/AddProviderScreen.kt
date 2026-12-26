@@ -209,9 +209,10 @@ internal fun AddProviderContent(
                                 OutlinedTextField(state.baseUrlOverride, onUrlChange, Modifier.fillMaxWidth(),
                                     label = { Text("Custom base URL") }, singleLine = true, enabled = !state.isSaving,
                                     isError = state.baseUrlError != null,
-                                    supportingText = if (state.baseUrlError != null) {
-                                        { Text(state.baseUrlError) }
-                                    } else null,
+                                    supportingText = {
+                                        Text(state.baseUrlError ?: ("For your own server, like http://192.168.1.20:11434/v1. " +
+                                            "If it doesn't need a key, type anything as the key."))
+                                    },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                             }
                         }

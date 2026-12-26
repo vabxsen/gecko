@@ -24,6 +24,7 @@ enum class BaseUrlProblem {
 object EndpointPolicy {
 
     private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
+    private val NUMERIC_HOST = Regex("""\d+|0x[0-9a-f]*""")
     private val LOCAL_SUFFIXES = listOf(".localhost", ".local", ".lan", ".home.arpa", ".internal")
 
     fun isLocalNetworkHost(rawHost: String): Boolean {
@@ -33,9 +34,15 @@ object EndpointPolicy {
         if (IPV4.matches(host)) return isPrivateIpv4(host)
         // A literal never triggers a DNS lookup; anything with a colon here can only be one.
         if (':' in host) return isPrivateIpv6(host)
-        // A single-label name ("nas", "gaming-pc") only resolves on the local network.
-        return '.' !in host
+        // A single-label name ("nas", "gaming-pc") only resolves on the local network. A bare number
+        // isn't a name: resolvers read 134744072 and 0x08080808 as the public address 8.8.8.8.
+        return '.' !in host && !NUMERIC_HOST.matches(host)
     }
+
+    /** The host of a custom base URL when it's on the user's own network, otherwise null. */
+    fun localHostOf(rawUrl: String?): String? =
+        rawUrl?.let { runCatching { URI(it.trim()).host }.getOrNull() }
+            ?.removePrefix("[")?.removeSuffix("]")?.takeIf(::isLocalNetworkHost)
 
     /** Null when [rawUrl] is blank (meaning "use the default") or safe to use. */
     fun validateBaseUrl(rawUrl: String): BaseUrlProblem? {
@@ -51,7 +58,10 @@ object EndpointPolicy {
     }
 
     private fun isPrivateIpv4(host: String): Boolean {
-        val octets = host.split('.').map { it.toInt() }
+        val parts = host.split('.')
+        // Some resolvers read a leading zero as octal, so 010.0.0.1 can mean the public 8.0.0.1.
+        if (parts.any { it.length > 1 && it.startsWith('0') }) return false
+        val octets = parts.map { it.toInt() }
         if (octets.any { it > 255 }) return false
         val (a, b) = octets
         return a == 127 || a == 10 ||

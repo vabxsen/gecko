@@ -38,21 +38,72 @@ import com.gecko.feature.settings.navigation.SettingsRoute
 import com.gecko.feature.settings.navigation.AddProviderRoute
 import com.gecko.feature.settings.navigation.settingsGraph
 import dagger.hilt.android.AndroidEntryPoint
+import android.app.UiModeManager
+import android.os.Build
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import com.gecko.feature.settings.navigation.AiProvidersRoute
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // After a restore the app may reopen on any screen, so only a normal start waits for chat.
+        var firstScreenReady = savedInstanceState != null
         setContent {
-            GeckoApp()
+            GeckoApp(onFirstScreenReady = { firstScreenReady = true })
+        }
+        holdFirstFrameUntil { firstScreenReady }
+    }
+
+    /**
+     * Keeps Android's own launch screen up until [ready], instead of showing a half-loaded app.
+     * Gives up after [MAX_STARTUP_HOLD_MS] so that slow storage can never look like a frozen app.
+     */
+    private fun holdFirstFrameUntil(ready: () -> Boolean) {
+        val giveUpAt = SystemClock.uptimeMillis() + MAX_STARTUP_HOLD_MS
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!ready() && SystemClock.uptimeMillis() < giveUpAt) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
+    }
+
+    private companion object {
+        const val MAX_STARTUP_HOLD_MS = 5_000L
+    }
+}
+
+/**
+ * Tells Android which theme was picked in the app, so that its launch screen matches next time.
+ * Before Android 12 there is no way to do this, and the launch screen follows the phone's theme.
+ */
+@Composable
+private fun SyncLaunchTheme(themeMode: ThemeMode) {
+    val context = LocalContext.current
+    LaunchedEffect(themeMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(when (themeMode) {
+                ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+                ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
+                ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+            })
         }
     }
 }
 
 @Composable
-private fun GeckoApp(appViewModel: GeckoAppViewModel = hiltViewModel()) {
-    val preferences by appViewModel.userPreferences.collectAsStateWithLifecycle()
+private fun GeckoApp(onFirstScreenReady: () -> Unit, appViewModel: GeckoAppViewModel = hiltViewModel()) {
+    val savedPreferences by appViewModel.userPreferences.collectAsStateWithLifecycle()
+    val preferences = savedPreferences ?: return
+    SyncLaunchTheme(preferences.themeMode)
     val darkTheme = when (preferences.themeMode) {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
@@ -73,12 +124,12 @@ private fun GeckoApp(appViewModel: GeckoAppViewModel = hiltViewModel()) {
             val window = (view.context as android.app.Activity).window
             window.setBackgroundDrawable(ColorDrawable(backgroundColor.toArgb()))
         }
-        GeckoNavHost()
+        GeckoNavHost(onFirstScreenReady)
     }
 }
 
 @Composable
-private fun GeckoNavHost() {
+private fun GeckoNavHost(onFirstScreenReady: () -> Unit) {
     val navController = rememberNavController()
     val motion = LocalGeckoMotionEnabled.current
     val travel = with(LocalDensity.current) { 18.dp.roundToPx() }
@@ -107,6 +158,8 @@ private fun GeckoNavHost() {
             ChatScreen(
                 onOpenSettings = { navController.navigate(SettingsRoute) },
                 onConnectProvider = { navController.navigate(AddProviderRoute) },
+                onManageConnections = { navController.navigate(AiProvidersRoute) },
+                onReady = onFirstScreenReady,
             )
         }
         settingsGraph(navController, onConnected = { navController.popBackStack<ChatRoute>(inclusive = false) })

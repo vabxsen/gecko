@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.stateIn
 class GeckoAppViewModel @Inject constructor(
     userPreferencesRepository: UserPreferencesRepository,
 ) : ViewModel() {
-    val userPreferences: StateFlow<UserPreferences> = userPreferencesRepository.userPreferences
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
+    /** Null until the saved settings are read, so nothing is drawn in the wrong theme first. */
+    val userPreferences: StateFlow<UserPreferences?> = userPreferencesRepository.userPreferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 }

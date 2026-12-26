@@ -24,7 +24,7 @@ class ChatCompletionRepositoryImplTest {
     @Test fun textOnlyModelsRejectImagesLocallyIncludingEarlierTurns() = runTest {
         val id = configuredKey()
         providerConfigRepository.saveModels(id, listOf(com.gecko.core.model.provider.ModelInfo(
-            ProviderId.OPENAI, "text-only", "Text only", 8192, true, false)))
+            ProviderId.OPENROUTER, "text-only", "Text only", 8192, true, false)))
         val image = imageMessage()
         val followUp = image.copy(id = "follow-up", content = "Explain more", attachmentImageBase64 = null)
         repository.sendMessage(id, "text-only", listOf(image, followUp), false).test {
@@ -34,6 +34,17 @@ class ChatCompletionRepositoryImplTest {
             awaitComplete()
         }
         assertEquals(0, server.requestCount)
+    }
+
+    @Test fun aGuessedCapabilityNeverBlocksAnImage() = runTest {
+        val id = configuredKey()
+        providerConfigRepository.saveModels(id, listOf(com.gecko.core.model.provider.ModelInfo(
+            ProviderId.OPENAI, "llava", "llava", 128_000, true, false)))
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"An image"},"finish_reason":"stop"}]}"""))
+        repository.sendMessage(id, "llava", listOf(imageMessage()), false).collect {}
+        // Checked first: takeRequest() would wait forever if the image had been refused.
+        assertEquals(1, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("image_url"))
     }
 
     @Test fun imageCapableModelsStillReceiveImages() = runTest {

@@ -23,12 +23,15 @@ object OkHttpClientProvider {
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .addInterceptor(localCleartextOnlyInterceptor())
+        // Again per hop: the interceptor above only sees the original address, not where a server
+        // redirects to, and OkHttp keeps x-api-key headers and the message body across redirects.
+        .addNetworkInterceptor(localCleartextOnlyInterceptor())
         .addInterceptor(redactingLoggingInterceptor())
         .build()
 
     /**
      * The platform allows cleartext so self-hosted servers on the user's network can work; this
-     * is what keeps that from extending to the internet. It runs before any byte is sent, so a
+     * is what keeps that from extending to the internet. It runs before the request is sent, so a
      * key aimed at a public http:// address never leaves the device.
      */
     internal fun localCleartextOnlyInterceptor() = Interceptor { chain ->
