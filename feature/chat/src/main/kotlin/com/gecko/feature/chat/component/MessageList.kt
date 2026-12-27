@@ -28,6 +28,8 @@ import com.gecko.core.model.error.GeckoError
 import com.gecko.core.model.chat.MessageRole
 import com.gecko.core.model.chat.MessageStatus
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 
 @Composable
 fun MessageList(
@@ -40,6 +42,8 @@ fun MessageList(
     onShowError: (GeckoError) -> Unit,
     modifier: Modifier = Modifier,
     isGenerating: Boolean = false,
+    /** Without a connection nothing can be sent, so Edit and Regenerate have nothing to offer. */
+    connected: Boolean = true,
 ) {
     val listState = rememberLazyListState()
     val motion = LocalGeckoMotionEnabled.current
@@ -69,6 +73,23 @@ fun MessageList(
         }
     }
 
+    // Resending an edited message removes everything below it, so ask before losing any of that.
+    var pendingEdit by rememberSaveable(editingMessageId) { mutableStateOf<String?>(null) }
+    val repliesBelowEdit = remember(messages, editingMessageId) {
+        val edited = messages.indexOfFirst { it.id == editingMessageId }
+        if (edited < 0) 0 else messages.drop(edited + 1).count { it.content.isNotBlank() || it.generatedImageBase64 != null }
+    }
+    pendingEdit?.let { edit ->
+        ConfirmDeleteDialog(
+            title = "Send the edited message?",
+            explanation = if (repliesBelowEdit == 1) "The message below it will be deleted and replaced with a new answer. This can't be undone."
+                else "The $repliesBelowEdit messages below it will be deleted and replaced with a new answer. This can't be undone.",
+            confirmLabel = "Delete and send",
+            onConfirm = { pendingEdit = null; onSubmitEdit(edit) },
+            onDismiss = { pendingEdit = null },
+        )
+    }
+
     val reader = rememberReadAloud()
     androidx.compose.runtime.CompositionLocalProvider(LocalReadAloud provides reader) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -90,13 +111,13 @@ fun MessageList(
                         message = message,
                         visibleContent = if (message.id == lastMessageId) lastVisibleContent else message.content,
                         isEditing = message.id == editingMessageId,
-                        isLastAssistantMessage = message.id == lastAssistantId,
+                        isLastAssistantMessage = connected && message.id == lastAssistantId,
                         onBeginEdit = { onBeginEdit(message.id) },
-                        onSubmitEdit = onSubmitEdit,
+                        onSubmitEdit = { if (repliesBelowEdit > 0) pendingEdit = it else onSubmitEdit(it) },
                         onCancelEdit = onCancelEdit,
                         onRegenerate = onRegenerate,
                         onShowError = onShowError,
-                        actionsEnabled = !isGenerating,
+                        actionsEnabled = connected && !isGenerating,
                         // Fade new items only. Placement/size animation would fight a growing stream.
                         modifier = if (motion) Modifier.animateItem(
                             fadeInSpec = tween(GeckoMotion.DURATION_STANDARD),

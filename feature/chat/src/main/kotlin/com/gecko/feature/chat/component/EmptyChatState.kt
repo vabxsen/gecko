@@ -26,12 +26,14 @@ import com.gecko.core.designsystem.theme.geckoPress
 import com.gecko.core.designsystem.theme.geckoReveal
 
 @Composable
-fun EmptyChatState(
+internal fun EmptyChatState(
     needsConnection: Boolean = false,
     onConnect: () -> Unit = {},
     modifier: Modifier = Modifier,
     onPromptSelected: (String) -> Unit = {},
     hasSavedConnection: Boolean = false,
+    /** Set when connections are saved but none can be used, so this isn't mistaken for a first run. */
+    unusable: MissingConnection? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = BiasAlignment(0f, -0.3f)) {
         val compact = maxHeight < 420.dp
@@ -52,7 +54,8 @@ fun EmptyChatState(
             )
             Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
             Text(
-                if (needsConnection && hasSavedConnection) "Your key is saved. Let's get connected."
+                if (unusable != null) unusable.title + "."
+                else if (needsConnection && hasSavedConnection) "Your key is saved. Let's get connected."
                 else if (needsConnection) "Your favorite AI. Your own key." else "What would you like to explore?",
                 style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -64,11 +67,11 @@ fun EmptyChatState(
                 val press = remember { MutableInteractionSource() }
                 Button(onClick = onConnect, interactionSource = press,
                     modifier = Modifier.geckoReveal(90).geckoPress(press).fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text(if (hasSavedConnection) "Connect automatically" else "Connect your AI", Modifier.padding(vertical = 8.dp))
+                    Text(unusable?.action ?: if (hasSavedConnection) "Connect automatically" else "Connect your AI", Modifier.padding(vertical = 8.dp))
                     Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.padding(start = 12.dp).size(18.dp))
                 }
                 Spacer(Modifier.height(16.dp))
-                Text(if (hasSavedConnection) "Gecko will check a working model for this key." else "Paste a key. We'll take care of the setup.", style = MaterialTheme.typography.bodySmall,
+                Text(unusable?.fix ?: if (hasSavedConnection) "Gecko will check a working model for this key." else "Paste a key. We'll take care of the setup.", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             } else {
                 PromptSuggestions(onPromptSelected)

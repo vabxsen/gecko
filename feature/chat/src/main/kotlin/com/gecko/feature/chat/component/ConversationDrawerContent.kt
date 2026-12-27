@@ -11,11 +11,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.gecko.core.designsystem.theme.geckoPress
 import com.gecko.core.designsystem.theme.LocalGeckoMotionEnabled
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
@@ -51,7 +55,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -193,30 +196,35 @@ fun ConversationDrawerContent(
             }
 
             if (conversations.isEmpty()) {
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Chat,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(32.dp),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (searchQuery.isBlank()) "No conversations yet" else "No matches",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (searchQuery.isBlank()) "Your chats will appear here after your first message." else "Try a different search.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
+                // A landscape phone leaves this only a sliver between New chat and Settings. Centred
+                // when it fits, scrollable when it doesn't, instead of clipping the message in half.
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                            .heightIn(min = maxHeight).padding(horizontal = 32.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Chat,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (searchQuery.isBlank()) "No conversations yet" else "No matches",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (searchQuery.isBlank()) "Your chats will appear here after your first message." else "Try a different search.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             } else {
                 Text("Conversations", style = MaterialTheme.typography.labelMedium,
@@ -263,13 +271,30 @@ private fun ConversationRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val press = remember { MutableInteractionSource() }
-    var renaming by remember { mutableStateOf(false) }
-    var renameText by rememberSaveable(conversation.id) { mutableStateOf(conversation.title) }
+    var renaming by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var confirmingDelete by rememberSaveable(conversation.id) { mutableStateOf(false) }
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.background,
         animationSpec = tween(GeckoMotion.DURATION_STANDARD, easing = GeckoMotion.EasingStandard),
         label = "conversationRowColor",
     )
+
+    if (renaming) {
+        RenameChatDialog(
+            currentTitle = conversation.title,
+            onRename = { onRename(it); renaming = false },
+            onDismiss = { renaming = false },
+        )
+    }
+    if (confirmingDelete) {
+        ConfirmDeleteDialog(
+            title = "Delete chat?",
+            explanation = "\u201C${conversation.title}\u201D and all its messages will be deleted. This can't be undone.",
+            confirmLabel = "Delete",
+            onConfirm = { confirmingDelete = false; onDelete() },
+            onDismiss = { confirmingDelete = false },
+        )
+    }
 
     Surface(
         onClick = onClick,
@@ -279,22 +304,6 @@ private fun ConversationRow(
         shape = RoundedCornerShape(12.dp),
         modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).geckoPress(press, enabled),
     ) {
-        if (renaming) {
-            Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                )
-                GeckoTextButton(onClick = {
-                    onRename(renameText.trim())
-                    renaming = false
-                }, enabled = renameText.isNotBlank()) { Text("Save") }
-            }
-            return@Surface
-        }
-
         Row(
             modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -340,7 +349,7 @@ private fun ConversationRow(
                         text = { Text("Delete") },
                         leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
                         onClick = {
-                            onDelete()
+                            confirmingDelete = true
                             menuExpanded = false
                         },
                     )

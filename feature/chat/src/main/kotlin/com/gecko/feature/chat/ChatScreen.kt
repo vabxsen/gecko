@@ -53,6 +53,12 @@ import com.gecko.feature.chat.component.MessageList
 import com.gecko.feature.chat.component.ModelPickerSheet
 import com.gecko.feature.chat.component.ModelSelectorChip
 import kotlinx.coroutines.launch
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import com.gecko.feature.chat.component.MissingConnection
+import com.gecko.feature.chat.component.MissingConnectionNotice
+import com.gecko.feature.chat.component.missingConnection
 
 /** Screens at least this wide get a permanent side rail instead of a swipe-away drawer. */
 private const val WIDE_SCREEN_BREAKPOINT_DP = 840
@@ -64,8 +70,13 @@ fun ChatScreen(
     onConnectProvider: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ChatViewModel = hiltViewModel(),
+    onManageConnections: () -> Unit = onOpenSettings,
+    /** Called once saved data is in and the first real screen is composed. */
+    onReady: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val notifyReady by rememberUpdatedState(onReady)
+    LaunchedEffect(uiState.isLoading) { if (!uiState.isLoading) notifyReady() }
     val isWideScreen = LocalConfiguration.current.screenWidthDp >= WIDE_SCREEN_BREAKPOINT_DP
     // Hoisted out of ChatContent so an error dialog's "Choose a model" action can open it.
     var modelPickerVisible by rememberSaveable { mutableStateOf(false) }
@@ -136,6 +147,7 @@ fun ChatScreen(
                 onOpenDrawer = {},
                 onOpenSettings = onOpenSettings,
                 onConnectProvider = onConnectProvider,
+                onManageConnections = onManageConnections,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
@@ -189,6 +201,7 @@ fun ChatScreen(
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenSettings = onOpenSettings,
                 onConnectProvider = onConnectProvider,
+                onManageConnections = onManageConnections,
             )
         }
     }
@@ -208,8 +221,11 @@ private fun ChatContent(
     onOpenDrawer: () -> Unit,
     onOpenSettings: () -> Unit,
     onConnectProvider: () -> Unit,
+    onManageConnections: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val missing = if (uiState.isLoading) null else missingConnection(uiState.providerConfigs)
+    val fixConnection = if (missing == MissingConnection.NONE_SAVED) onConnectProvider else onManageConnections
     // 16dp of bottom margin is for comfortable thumb reach above the gesture/nav bar when the
     // keyboard is closed. That full margin isn't needed once the keyboard is up, but the composer
     // still needs a little breathing room above the keyboard rather than sitting flush on it.
@@ -256,14 +272,16 @@ private fun ChatContent(
             if (uiState.enabledProviders.isNotEmpty()) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (draftState.loaded && draftState.conversationId == uiState.currentConversationId) {
-                        key(draftRevision, uiState.currentConversationId) {
+                        key(draftRevision, uiState.currentConversationId, draftState.revision) {
+                            val editorId = uiState.currentConversationId
+                            val editorRevision = draftState.revision
                             MessageComposer(
                                 isGenerating = uiState.isGenerating,
                                 sendOnEnter = uiState.sendOnEnter,
-                                onSend = { text, image -> viewModel.sendMessage(text, image) },
-                                onSendDocument = { text, image, document -> viewModel.sendMessage(text, image, document) },
+                                onSend = { text, image -> viewModel.submitMessage(text, image) },
+                                onSendDocument = { text, image, document -> viewModel.submitMessage(text, image, document) },
                                 initialDraft = draftState.draft,
-                                onDraftChange = { viewModel.drafts.save(uiState.currentConversationId, it) },
+                                onDraftChange = { viewModel.drafts.save(editorId, it, editorRevision) },
                                 draftError = draftState.error,
                                 onStop = viewModel::stopGeneration,
                                 suggestedPrompt = suggestedPrompt,
@@ -289,6 +307,15 @@ private fun ChatContent(
                         }
                     }
                 }
+            } else if (missing != null && uiState.messages.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    MissingConnectionNotice(
+                        missing = missing,
+                        onFix = fixConnection,
+                        modifier = Modifier.navigationBarsPadding().widthIn(max = 800.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -298,13 +325,17 @@ private fun ChatContent(
             label = "chatContentCrossfade",
         ) { isEmpty ->
             if (isEmpty) {
-                if (!imeVisible) {
+                if (uiState.isLoading) {
+                    // Not "Connect your AI": until the saved keys are read, that would be a guess.
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                } else if (!imeVisible) {
                     EmptyChatState(
-                        needsConnection = uiState.selectedModelId == null,
+                        needsConnection = missing != null || uiState.selectedModelId == null,
+                        unusable = missing.takeIf { it != MissingConnection.NONE_SAVED },
                         hasSavedConnection = uiState.enabledProviders.isNotEmpty(),
                         onConnect = {
                             val configId = uiState.selectedConfigId
-                            if (uiState.enabledProviders.isEmpty()) onConnectProvider()
+                            if (missing != null) fixConnection()
                             else if (configId != null) viewModel.selectConnection(configId)
                             else onShowModelPicker()
                         },
@@ -317,6 +348,7 @@ private fun ChatContent(
                     MessageList(
                         messages = uiState.messages,
                         isGenerating = uiState.isGenerating,
+                        connected = missing == null,
                         editingMessageId = uiState.editingMessageId,
                         onBeginEdit = viewModel::beginEdit,
                         onSubmitEdit = viewModel::submitEdit,

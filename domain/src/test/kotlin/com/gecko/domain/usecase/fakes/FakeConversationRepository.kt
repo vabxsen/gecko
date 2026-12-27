@@ -12,12 +12,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 class FakeConversationRepository : ConversationRepository {
+    override val dataRevision = MutableStateFlow(0L)
     private val conversations = MutableStateFlow<List<Conversation>>(emptyList())
     private val messagesByConversation = mutableMapOf<String, MutableStateFlow<List<ChatMessage>>>()
 
     private val drafts = mutableMapOf<String?, com.gecko.core.model.chat.ChatDraft>()
     override suspend fun getDraft(conversationId: String?) = drafts[conversationId] ?: com.gecko.core.model.chat.ChatDraft()
-    override suspend fun saveDraft(conversationId: String?, draft: com.gecko.core.model.chat.ChatDraft) { drafts[conversationId] = draft }
+    override suspend fun saveDraft(conversationId: String?, draft: com.gecko.core.model.chat.ChatDraft, revision: Long) {
+        if (revision == dataRevision.value) drafts[conversationId] = draft
+    }
 
     override fun observeConversations(): Flow<List<Conversation>> = conversations
 
@@ -64,6 +67,7 @@ class FakeConversationRepository : ConversationRepository {
         drafts.clear()
         conversations.value = emptyList()
         messagesByConversation.clear()
+        dataRevision.value++
     }
 
     override fun observeMessages(conversationId: String): Flow<List<ChatMessage>> =

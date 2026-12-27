@@ -10,6 +10,24 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DraftControllerTest {
+    @Test fun wipeInvalidatesCachedAndQueuedDraftsAndRejectsOldEditorCallbacks() = runTest {
+        val repository = FakeConversationRepository()
+        val controller = DraftController(repository, backgroundScope)
+        runCurrent()
+        val oldRevision = controller.state.value.revision
+        controller.save(null, ChatDraft("Queued before deletion"))
+        repository.deleteAllConversations()
+        runCurrent()
+        assertTrue(controller.state.value.draft.isEmpty)
+        assertTrue(repository.getDraft(null).isEmpty)
+        controller.save(null, ChatDraft("Stale editor"), oldRevision)
+        runCurrent()
+        assertTrue(controller.state.value.draft.isEmpty)
+        assertTrue(repository.getDraft(null).isEmpty)
+        controller.save(null, ChatDraft("New draft"), controller.state.value.revision)
+        runCurrent()
+        assertEquals("New draft", repository.getDraft(null).text)
+    }
     @Test fun savesBeforeSwitchAndRestoresAttachmentsOnRecreation() = runTest {
         val repository = FakeConversationRepository()
         val controller = DraftController(repository, backgroundScope)

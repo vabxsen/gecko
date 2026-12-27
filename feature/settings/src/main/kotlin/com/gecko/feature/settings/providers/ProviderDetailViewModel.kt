@@ -3,6 +3,7 @@ package com.gecko.feature.settings.providers
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gecko.core.common.net.EndpointPolicy
 import androidx.navigation.toRoute
 import com.gecko.core.model.provider.ConnectionStatus
 import com.gecko.core.model.provider.ModelInfo
@@ -33,6 +34,8 @@ data class ProviderDetailUiState(
     val apiKeyValue: String? = null,
     val isApiKeyLoaded: Boolean = false,
     val saveKeyErrorMessage: String? = null,
+    /** Why the custom base URL just entered can't be saved. */
+    val baseUrlError: String? = null,
     /** The model verified for this connection, independent of the currently active key. */
     val selectedModelId: String? = null,
     val isLoading: Boolean = true,
@@ -51,6 +54,7 @@ private data class KeyEditingState(
     val value: String?,
     val loaded: Boolean,
     val error: String?,
+    val baseUrlError: String?,
 )
 
 @HiltViewModel
@@ -83,6 +87,7 @@ class ProviderDetailViewModel @Inject constructor(
     private val apiKeyValue = MutableStateFlow<String?>(null)
     private val isApiKeyLoaded = MutableStateFlow(false)
     private val saveKeyErrorMessage = MutableStateFlow<String?>(null)
+    private val baseUrlError = MutableStateFlow<String?>(null)
 
     init {
         viewModelScope.launch {
@@ -97,7 +102,7 @@ class ProviderDetailViewModel @Inject constructor(
         isSavingKey,
         // Grouped because combine only has typed overloads up to five flows, and the untyped
         // vararg version loses every type in the lambda.
-        combine(apiKeyValue, isApiKeyLoaded, saveKeyErrorMessage, ::KeyEditingState),
+        combine(apiKeyValue, isApiKeyLoaded, saveKeyErrorMessage, baseUrlError, ::KeyEditingState),
         lastCheck,
     ) { config, models, savingKey, keyState, check ->
         ProviderDetailUiState(
@@ -108,6 +113,7 @@ class ProviderDetailViewModel @Inject constructor(
             apiKeyValue = keyState.value,
             isApiKeyLoaded = keyState.loaded,
             saveKeyErrorMessage = keyState.error,
+            baseUrlError = keyState.baseUrlError,
             selectedModelId = config?.verifiedModelId,
             isLoading = false,
             lastCheckedAt = check?.time,
@@ -179,6 +185,11 @@ class ProviderDetailViewModel @Inject constructor(
 
     fun setBaseUrlOverride(url: String?) {
         if (isSavingKey.value) return
+        EndpointPolicy.validateBaseUrl(url.orEmpty())?.let { problem ->
+            baseUrlError.value = problem.message()
+            return
+        }
+        baseUrlError.value = null
         isSavingKey.value = true
         saveKeyErrorMessage.value = null
         viewModelScope.launch {
@@ -188,6 +199,10 @@ class ProviderDetailViewModel @Inject constructor(
                 checkConnection()
             } finally { isSavingKey.value = false }
         }
+    }
+
+    fun clearBaseUrlError() {
+        baseUrlError.value = null
     }
 
     fun deleteProvider(onDeleted: () -> Unit) {

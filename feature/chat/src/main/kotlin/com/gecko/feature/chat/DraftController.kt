@@ -10,13 +10,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 data class DraftEditorState(val conversationId: String? = null, val loaded: Boolean = false,
-    val draft: ChatDraft = ChatDraft(), val error: String? = null)
+    val draft: ChatDraft = ChatDraft(), val error: String? = null, val revision: Long = 0L)
 
 /** One ordered queue prevents a chat switch from loading before the preceding save finishes. */
 class DraftController(private val repository: ConversationRepository, scope: CoroutineScope) {
     private sealed interface Command {
-        data class Load(val id: String?) : Command
-        data class Save(val id: String?, val draft: ChatDraft) : Command
+        data class Load(val id: String?, val revision: Long) : Command
+        data class Save(val id: String?, val draft: ChatDraft, val revision: Long) : Command
     }
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private val mutableState = MutableStateFlow(DraftEditorState())
@@ -24,17 +24,23 @@ class DraftController(private val repository: ConversationRepository, scope: Cor
 
     init {
         scope.launch {
+            repository.dataRevision.collect { revision ->
+                if (mutableState.value.revision != revision) load(null)
+            }
+        }
+        scope.launch {
             for (command in commands) {
                 try {
                     when (command) {
                         is Command.Load -> {
                             val draft = repository.getDraft(command.id)
-                            if (mutableState.value.conversationId == command.id && !mutableState.value.loaded)
-                                mutableState.value = DraftEditorState(command.id, true, draft)
+                            if (command.revision == repository.dataRevision.value &&
+                                mutableState.value.conversationId == command.id && !mutableState.value.loaded)
+                                mutableState.value = DraftEditorState(command.id, true, draft, revision = command.revision)
                         }
                         is Command.Save -> {
-                            repository.saveDraft(command.id, command.draft)
-                            if (mutableState.value.conversationId == command.id)
+                            repository.saveDraft(command.id, command.draft, command.revision)
+                            if (command.revision == repository.dataRevision.value && mutableState.value.conversationId == command.id)
                                 mutableState.value = mutableState.value.copy(error = null)
                         }
                     }
@@ -50,13 +56,15 @@ class DraftController(private val repository: ConversationRepository, scope: Cor
     }
 
     fun load(id: String?) {
-        mutableState.value = DraftEditorState(conversationId = id)
-        commands.trySend(Command.Load(id))
+        val revision = repository.dataRevision.value
+        mutableState.value = DraftEditorState(conversationId = id, revision = revision)
+        commands.trySend(Command.Load(id, revision))
     }
 
-    fun save(id: String?, draft: ChatDraft) {
+    fun save(id: String?, draft: ChatDraft, revision: Long = mutableState.value.revision) {
+        if (revision != repository.dataRevision.value) return
         if (mutableState.value.conversationId == id)
             mutableState.value = mutableState.value.copy(draft = draft)
-        commands.trySend(Command.Save(id, draft))
+        commands.trySend(Command.Save(id, draft, revision))
     }
 }

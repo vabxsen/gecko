@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What Android draws before the app does. Keep in step with GeckoTheme's background color. -->
+    <color name="window_background">#F7F7F7</color>
+    <style name="Theme.Gecko" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

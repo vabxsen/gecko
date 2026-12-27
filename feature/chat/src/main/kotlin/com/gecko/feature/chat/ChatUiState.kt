@@ -8,6 +8,8 @@ import com.gecko.core.model.provider.ProviderConfig
 import com.gecko.domain.model.friendlyName
 
 data class ChatUiState(
+    /** True until saved chats, keys and settings have been read. Says nothing about being connected. */
+    val isLoading: Boolean = false,
     val conversations: List<Conversation> = emptyList(),
     val currentConversationId: String? = null,
     val messages: List<ChatMessage> = emptyList(),

@@ -2,6 +2,7 @@ package com.gecko.feature.chat
 
 import app.cash.turbine.test
 import com.gecko.core.model.chat.ChatEvent
+import com.gecko.core.model.chat.ChatMessage
 import com.gecko.core.model.error.ErrorKind
 import com.gecko.core.model.error.GeckoError
 import com.gecko.core.model.chat.FinishReason
@@ -33,6 +34,103 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
+
+    @Test fun cancellingBeforePersistenceKeepsTextAndDocumentDraft() = runTest {
+        val conversations = FakeConversationRepository()
+        val viewModel = buildViewModel(conversationRepository = conversations)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        val draft = com.gecko.core.model.chat.ChatDraft("Keep this",
+            document = com.gecko.core.model.chat.DocumentAttachment("notes.txt", "Source", null))
+        viewModel.drafts.save(null, draft)
+        advanceUntilIdle()
+        conversations.beforeSaveMessage = { kotlinx.coroutines.awaitCancellation() }
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        backgroundScope.launch { result.complete(viewModel.submitMessage(draft.text, null, draft.document)) }
+        runCurrent()
+        assertFalse(result.isCompleted)
+        assertEquals(draft, conversations.getDraft(null))
+        viewModel.stopGeneration()
+        runCurrent()
+        assertFalse(result.await())
+        assertEquals(draft, viewModel.drafts.state.value.draft)
+        assertEquals(draft, conversations.getDraft(null))
+        assertTrue(viewModel.uiState.value.messages.isEmpty())
+        assertTrue(viewModel.uiState.value.conversations.isEmpty())
+    }
+
+    @Test fun localSaveFailurePreservesTheDraft() = runTest {
+        val conversations = FakeConversationRepository()
+        val viewModel = buildViewModel(conversationRepository = conversations)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        val draft = com.gecko.core.model.chat.ChatDraft("Keep me", "image")
+        viewModel.drafts.save(null, draft)
+        advanceUntilIdle()
+        conversations.beforeSaveMessage = { error("Disk full") }
+        assertFalse(viewModel.submitMessage(draft.text, draft.imageBase64))
+        advanceUntilIdle()
+        assertEquals(draft, conversations.getDraft(null))
+        assertEquals(draft, viewModel.drafts.state.value.draft)
+        assertNull(viewModel.uiState.value.currentConversationId)
+        assertTrue(viewModel.uiState.value.conversations.isEmpty())
+    }
+
+    @Test fun successfulPersistenceClearsDraftBeforeProviderFinishes() = runTest {
+        val conversations = FakeConversationRepository()
+        val completions = FakeChatCompletionRepository(flowBuilder = { flow { kotlinx.coroutines.awaitCancellation() } })
+        val viewModel = buildViewModel(conversationRepository = conversations, chatCompletionRepository = completions)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        viewModel.drafts.save(null, com.gecko.core.model.chat.ChatDraft("Hello"))
+        assertTrue(viewModel.submitMessage("Hello", null))
+        runCurrent()
+        assertTrue(conversations.getDraft(null).isEmpty)
+        assertTrue(viewModel.uiState.value.isGenerating)
+        assertEquals("Hello", viewModel.uiState.value.messages.first().content)
+        viewModel.stopGeneration()
+        runCurrent()
+    }
+
+    @Test fun deletingAllDataResetsTheOpenChatAndAllowsSendingAgain() = runTest {
+        val conversations = FakeConversationRepository()
+        val viewModel = buildViewModel(conversationRepository = conversations)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        viewModel.sendMessage("Old conversation")
+        advanceUntilIdle()
+        val oldId = viewModel.uiState.value.currentConversationId!!
+        viewModel.drafts.save(oldId, com.gecko.core.model.chat.ChatDraft("Delete me"))
+        advanceUntilIdle()
+        conversations.deleteAllConversations()
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.currentConversationId)
+        assertTrue(viewModel.drafts.state.value.draft.isEmpty)
+        assertTrue(viewModel.sendMessage("Fresh conversation"))
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.currentConversationId != oldId)
+        assertEquals("Fresh conversation", viewModel.uiState.value.messages.first().content)
+    }
+
+    @Test fun textOnlyModelRejectsImagesWithoutConsumingTheDraft() = runTest {
+        val providers = FakeProviderConfigRepository()
+        val conversations = FakeConversationRepository()
+        val completions = FakeChatCompletionRepository()
+        val viewModel = buildViewModel(conversationRepository = conversations,
+            providerConfigRepository = providers, chatCompletionRepository = completions)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        providers.saveModels(viewModel.uiState.value.selectedConfigId!!,
+            listOf(ModelInfo(ProviderId.OPENROUTER, "gpt-4o", "Text only", 8192, true, false)))
+        val draft = com.gecko.core.model.chat.ChatDraft("Describe this", "image")
+        viewModel.drafts.save(null, draft)
+        assertFalse(viewModel.submitMessage(draft.text, draft.imageBase64))
+        advanceUntilIdle()
+        assertEquals(ErrorKind.ImagesNotSupported, viewModel.uiState.value.error?.kind)
+        assertEquals(draft, conversations.getDraft(null))
+        assertNull(completions.lastRequest)
+        assertTrue(viewModel.uiState.value.conversations.isEmpty())
+    }
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule(kotlinx.coroutines.test.StandardTestDispatcher())
@@ -68,6 +166,81 @@ class ChatViewModelTest {
             ),
             connectProviderUseCase = ConnectProviderUseCase(chatCompletionRepository, providerConfigRepository, userPreferencesRepository),
         )
+    }
+
+    @Test
+    fun staysInLoadingUntilSavedSettingsAreRead() = runTest {
+        val viewModel = buildViewModel()
+        assertTrue(viewModel.uiState.value.isLoading)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isLoading)
+        assertEquals("gpt-4o", viewModel.uiState.value.selectedModelId)
+    }
+
+    @Test
+    fun aFailedRegenerationBringsTheOldAnswerBackAndSaysWhy() = runTest {
+        var reply = flow { emit(ChatEvent.ContentDelta("Good answer")); emit(ChatEvent.Completed(FinishReason.STOP, null)) }
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val viewModel = buildViewModel(chatCompletionRepository = FakeChatCompletionRepository(flowBuilder = { reply }))
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        viewModel.sendMessage("Hello")
+        advanceUntilIdle()
+
+        reply = flow { emit(ChatEvent.ContentDelta("Half")); gate.await(); emit(ChatEvent.Error(GeckoError(ErrorKind.Offline))) }
+        viewModel.regenerate()
+        advanceUntilIdle()
+        assertEquals(listOf("Hello", "Half"), viewModel.uiState.value.messages.map { it.content })
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Hello", "Good answer"), viewModel.uiState.value.messages.map { it.content })
+        assertEquals(ErrorKind.Offline, viewModel.uiState.value.error?.kind)
+        assertFalse(viewModel.uiState.value.isGenerating)
+    }
+
+    /** Opens a chat that was left with a half-written reply when the app was killed. */
+    private suspend fun kotlinx.coroutines.test.TestScope.reopenAfterKill(answeredBefore: Boolean): List<ChatMessage> {
+        val conversations = FakeConversationRepository()
+        val chatId = conversations.createConversation(null, null).id
+        val question = ChatMessage("u", chatId, MessageRole.USER, "Hello", java.time.Instant.EPOCH, MessageStatus.COMPLETE)
+        conversations.saveMessage(question)
+        if (answeredBefore) conversations.saveMessage(question.copy(id = "a", role = MessageRole.ASSISTANT, content = "Good answer"))
+        conversations.saveMessage(question.copy(id = "h", role = MessageRole.ASSISTANT, content = "Half", status = MessageStatus.STREAMING))
+        val viewModel = buildViewModel(conversationRepository = conversations)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        viewModel.selectConversation(chatId)
+        advanceUntilIdle()
+        return viewModel.uiState.value.messages
+    }
+
+    @Test
+    fun aReplyCutOffByTheAppClosingBecomesStopped() = runTest {
+        assertEquals(listOf("Hello" to MessageStatus.COMPLETE, "Half" to MessageStatus.STOPPED),
+            reopenAfterKill(answeredBefore = false).map { it.content to it.status })
+    }
+
+    @Test
+    fun aRegenerationCutOffByTheAppClosingLeavesOnlyTheOldAnswer() = runTest {
+        assertEquals(listOf("Hello", "Good answer"), reopenAfterKill(answeredBefore = true).map { it.content })
+    }
+
+    @Test
+    fun aSuccessfulRegenerationReplacesTheAnswer() = runTest {
+        var text = "First answer"
+        val viewModel = buildViewModel(chatCompletionRepository = FakeChatCompletionRepository(flowBuilder = {
+            flow { emit(ChatEvent.ContentDelta(text)); emit(ChatEvent.Completed(FinishReason.STOP, null)) }
+        }))
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        viewModel.sendMessage("Hello")
+        advanceUntilIdle()
+        text = "Second answer"
+        viewModel.regenerate()
+        advanceUntilIdle()
+        assertEquals(listOf("Hello", "Second answer"), viewModel.uiState.value.messages.map { it.content })
     }
 
     @Test

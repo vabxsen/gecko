@@ -1,6 +1,7 @@
 package com.gecko.feature.chat
 
 import com.gecko.core.model.chat.DocumentAttachment
+import com.gecko.core.model.chat.ChatDraft
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gecko.core.common.util.newId
@@ -26,7 +27,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -41,6 +45,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.onCompletion
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
 @HiltViewModel
@@ -65,6 +71,8 @@ class ChatViewModel @Inject constructor(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val editingMessageId = MutableStateFlow<String?>(null)
+    /** The answer a running regeneration may replace. Kept in the database, but out of sight. */
+    private val replacingMessageId = MutableStateFlow<String?>(null)
     /**
      * The failure currently worth interrupting someone about. Holds the whole [GeckoError] rather
      * than its message: the kind is what decides the dialog copy and which fix button appears, and
@@ -85,7 +93,9 @@ class ChatViewModel @Inject constructor(
 
     private val chatSection = currentConversationId.flatMapLatest { id ->
         val messages = if (id == null) flowOf(emptyList()) else conversationRepository.observeMessages(id)
-        combine(messages, isGenerating) { history, generating -> ChatSection(id, history, generating) }
+        combine(messages, isGenerating, replacingMessageId) { history, generating, replacing ->
+            ChatSection(id, history.filterNot { it.id == replacing }, generating)
+        }
     }
 
     private val providerConfigs = providerConfigRepository.observeAll()
@@ -114,6 +124,7 @@ class ChatViewModel @Inject constructor(
         val modelId: String?,
         val catalog: Map<String, List<ModelInfo>>,
         val loadingModels: Set<String>,
+        val loaded: Boolean,
     )
     private data class MiscSection(
         val conversations: List<com.gecko.core.model.conversation.Conversation>,
@@ -123,7 +134,7 @@ class ChatViewModel @Inject constructor(
 
     private val providerSection =
         combine(providerConfigs, selection, modelCatalog, loadingModelConfigIds) { configs, selected, catalog, loading ->
-            ProviderSection(configs, selected?.configId, selected?.modelId, catalog, loading)
+            ProviderSection(configs, selected?.configId, selected?.modelId, catalog, loading, loaded = selected != null)
         }
     private val miscSection = combine(conversations, editingMessageId, activeError, searchQuery) { chats, editing, error, _ ->
         MiscSection(chats, editing, error)
@@ -136,6 +147,7 @@ class ChatViewModel @Inject constructor(
         userPreferencesRepository.userPreferences,
     ) { chat, provider, misc, prefs ->
         ChatUiState(
+            isLoading = !provider.loaded,
             conversations = misc.conversations,
             currentConversationId = chat.conversationId,
             messages = chat.messages,
@@ -151,9 +163,22 @@ class ChatViewModel @Inject constructor(
             sendOnEnter = prefs.sendOnEnter,
             streamingEnabled = prefs.streamingEnabled,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState(isLoading = true))
 
     init {
+        val initialRevision = conversationRepository.dataRevision.value
+        viewModelScope.launch {
+            conversationRepository.dataRevision.collect { revision ->
+                if (revision != initialRevision) {
+                    generationJob?.cancel()
+                    generationJob?.join()
+                    currentConversationId.value = null
+                    editingMessageId.value = null
+                    activeError.value = null
+                    drafts.load(null)
+                }
+            }
+        }
         viewModelScope.launch {
             combine(providerConfigs, selection) { configs, selected ->
                 selected ?: return@combine null
@@ -176,6 +201,26 @@ class ChatViewModel @Inject constructor(
         drafts.load(conversationId)
         currentConversationId.value = conversationId
         editingMessageId.value = null
+        viewModelScope.launch { settleInterruptedReplies(conversationId) }
+    }
+
+    /**
+     * A reply still marked as streaming when nothing is being generated was cut off by the app
+     * closing. If it was replacing an answer, that answer is still there, so the half-written one
+     * goes. Otherwise it's kept as a stopped reply, which can be regenerated.
+     */
+    private suspend fun settleInterruptedReplies(conversationId: String) {
+        val history = conversationRepository.observeMessages(conversationId).first()
+        // Checked after reading: anything streaming in that list then can't be a live reply.
+        if (isGenerating.value) return
+        history.forEachIndexed { index, message ->
+            if (message.status != MessageStatus.STREAMING) return@forEachIndexed
+            val before = history.getOrNull(index - 1)
+            val replacedAnAnswer = before?.role == MessageRole.ASSISTANT &&
+                (before.content.isNotBlank() || before.generatedImageBase64 != null)
+            if (replacedAnAnswer) conversationRepository.deleteMessage(message.id)
+            else conversationRepository.saveMessage(message.copy(status = MessageStatus.STOPPED))
+        }
     }
 
     fun startNewConversation() {
@@ -185,7 +230,16 @@ class ChatViewModel @Inject constructor(
         editingMessageId.value = null
     }
 
-    fun sendMessage(text: String, attachmentImageBase64: String? = null, document: DocumentAttachment? = null): Boolean {
+    /** The composer waits for local persistence, not for the provider's response. */
+    suspend fun submitMessage(text: String, image: String?, document: DocumentAttachment? = null): Boolean {
+        val saved = CompletableDeferred<Boolean>()
+        if (!sendMessage(text, image, document) { saved.complete(true) }) return false
+        val completion = generationJob!!.invokeOnCompletion { saved.complete(false) }
+        return try { saved.await() } finally { completion.dispose() }
+    }
+
+    fun sendMessage(text: String, attachmentImageBase64: String? = null, document: DocumentAttachment? = null,
+        onPersisted: () -> Unit = {}): Boolean {
         if (isGenerating.value || loadingModelConfigIds.value.isNotEmpty()) return false
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachmentImageBase64 == null && document == null) return false
@@ -202,10 +256,18 @@ class ChatViewModel @Inject constructor(
             return false
         }
 
+        val draftId = currentConversationId.value
+        val revision = conversationRepository.dataRevision.value
         runGeneration(configId) {
             val providerId = resolveProviderId(configId) ?: return@runGeneration flowOf(unresolvedProviderError())
-            val conversationId = currentConversationId.value
-                ?: conversationRepository.createConversation(providerId, modelId).id.also { currentConversationId.value = it; drafts.load(it) }
+            val model = providerConfigRepository.observeModels(configId).first().find { it.modelId == modelId }
+            val priorHistory = draftId?.let { conversationRepository.observeMessages(it).first() }.orEmpty()
+            if (model?.definitelyRejectsImages == true && (attachmentImageBase64 != null ||
+                    priorHistory.any { it.attachmentImageBase64 != null })) {
+                return@runGeneration flowOf(ChatEvent.Error(GeckoError(ErrorKind.ImagesNotSupported, configId = configId)))
+            }
+            if (revision != conversationRepository.dataRevision.value) return@runGeneration flowOf()
+            val conversationId = draftId ?: conversationRepository.createConversation(providerId, modelId).id
 
             val history = conversationRepository.observeMessages(conversationId).first()
             val userMessage = ChatMessage(
@@ -218,7 +280,20 @@ class ChatViewModel @Inject constructor(
                 attachmentImageBase64 = attachmentImageBase64,
                 document = document,
             )
-            conversationRepository.saveMessage(userMessage)
+            try {
+                conversationRepository.saveMessage(userMessage)
+            } catch (failure: Throwable) {
+                // The draft is kept for a retry, so don't also leave an empty "New chat" behind.
+                if (draftId == null) withContext(NonCancellable) { conversationRepository.deleteConversation(conversationId) }
+                throw failure
+            }
+            if (revision != conversationRepository.dataRevision.value) return@runGeneration flowOf()
+            drafts.save(draftId, ChatDraft(), revision)
+            onPersisted()
+            if (draftId == null) {
+                currentConversationId.value = conversationId
+                drafts.load(conversationId)
+            }
             maybeAutoTitle(conversationId, history, trimmed.ifBlank { document?.name ?: "Image attachment" })
 
             sendChatMessageUseCase(conversationId, configId, providerId, modelId, history + userMessage, streaming = uiState.value.streamingEnabled)
@@ -233,7 +308,18 @@ class ChatViewModel @Inject constructor(
         val modelId = selection.value?.modelId ?: return
         runGeneration(configId) {
             val providerId = resolveProviderId(configId) ?: return@runGeneration flowOf(unresolvedProviderError())
+            val previousId = conversationRepository.observeMessages(conversationId).first()
+                .lastOrNull { it.role == MessageRole.ASSISTANT }?.id
             regenerateResponseUseCase(conversationId, configId, providerId, modelId, streaming = uiState.value.streamingEnabled)
+                .onStart { replacingMessageId.value = previousId }
+                .onCompletion {
+                    // Bring the old answer back only if it survived. Clearing this after a success
+                    // would flash it for a moment before the list notices it was deleted.
+                    withContext(NonCancellable) {
+                        val kept = conversationRepository.observeMessages(conversationId).first().any { it.id == previousId }
+                        if (kept) replacingMessageId.value = null
+                    }
+                }
         }
     }
 

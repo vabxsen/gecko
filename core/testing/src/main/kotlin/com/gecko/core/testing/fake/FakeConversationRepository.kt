@@ -13,12 +13,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 class FakeConversationRepository : ConversationRepository {
+    override val dataRevision = MutableStateFlow(0L)
+    var beforeSaveMessage: suspend () -> Unit = {}
     private val conversations = MutableStateFlow<List<Conversation>>(emptyList())
     private val messagesByConversation = mutableMapOf<String, MutableStateFlow<List<ChatMessage>>>()
 
     private val drafts = mutableMapOf<String?, ChatDraft>()
     override suspend fun getDraft(conversationId: String?) = drafts[conversationId] ?: ChatDraft()
-    override suspend fun saveDraft(conversationId: String?, draft: ChatDraft) { drafts[conversationId] = draft }
+    override suspend fun saveDraft(conversationId: String?, draft: ChatDraft, revision: Long) {
+        if (revision == dataRevision.value) drafts[conversationId] = draft
+    }
 
     override fun observeConversations(): Flow<List<Conversation>> = conversations
 
@@ -65,12 +69,14 @@ class FakeConversationRepository : ConversationRepository {
         drafts.clear()
         conversations.value = emptyList()
         messagesByConversation.clear()
+        dataRevision.value++
     }
 
     override fun observeMessages(conversationId: String): Flow<List<ChatMessage>> =
         messagesByConversation.getOrPut(conversationId) { MutableStateFlow(emptyList()) }
 
     override suspend fun saveMessage(message: ChatMessage) {
+        beforeSaveMessage()
         val flow = messagesByConversation.getOrPut(message.conversationId) { MutableStateFlow(emptyList()) }
         flow.update { list ->
             if (list.any { it.id == message.id }) {

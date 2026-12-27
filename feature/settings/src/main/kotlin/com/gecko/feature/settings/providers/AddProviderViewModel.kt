@@ -2,6 +2,7 @@ package com.gecko.feature.settings.providers
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gecko.core.common.net.EndpointPolicy
 import com.gecko.core.model.error.ErrorKind
 import com.gecko.core.model.error.GeckoError
 import com.gecko.core.model.error.GeckoException
@@ -50,6 +51,7 @@ data class AddProviderUiState(
     val baseUrlOverride: String = "",
     val isSaving: Boolean = false,
     val error: GeckoError? = null,
+    val baseUrlError: String? = null,
 ) {
     val canSave: Boolean get() = selectedProviderId != null && apiKey.isNotBlank() && !isSaving
 }
@@ -68,7 +70,8 @@ class AddProviderViewModel @Inject constructor(
         if (_uiState.value.isSaving) return
         _uiState.update {
             it.copy(selectedProviderId = option.providerId, providerLabel = option.label,
-                providerManuallySelected = true, baseUrlOverride = option.baseUrl.orEmpty(), error = null)
+                providerManuallySelected = true, baseUrlOverride = option.baseUrl.orEmpty(), error = null,
+                baseUrlError = null)
         }
     }
 
@@ -82,18 +85,25 @@ class AddProviderViewModel @Inject constructor(
         _uiState.update {
             if (it.providerManuallySelected) it.copy(apiKey = key, error = null)
             else it.copy(apiKey = key, selectedProviderId = detected?.providerId,
-                providerLabel = detected?.label.orEmpty(), baseUrlOverride = detected?.baseUrl.orEmpty(), error = null)
+                providerLabel = detected?.label.orEmpty(), baseUrlOverride = detected?.baseUrl.orEmpty(), error = null,
+                baseUrlError = null)
         }
     }
 
     fun updateBaseUrlOverride(url: String) {
-        if (!_uiState.value.isSaving) _uiState.update { it.copy(baseUrlOverride = url, providerManuallySelected = true, error = null) }
+        if (!_uiState.value.isSaving) _uiState.update { it.copy(baseUrlOverride = url, providerManuallySelected = true, error = null, baseUrlError = null) }
     }
 
     fun save(onSaved: (String) -> Unit) {
         val state = _uiState.value
         if (!state.canSave || connected) return
         val providerId = state.selectedProviderId ?: return
+        if (providerId == ProviderId.OPENAI) {
+            EndpointPolicy.validateBaseUrl(state.baseUrlOverride)?.let { problem ->
+                _uiState.update { it.copy(baseUrlError = problem.message()) }
+                return
+            }
+        }
         val key = state.apiKey.trim()
         _uiState.update { it.copy(isSaving = true, error = null) }
         viewModelScope.launch {

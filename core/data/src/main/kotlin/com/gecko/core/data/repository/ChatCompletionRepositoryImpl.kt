@@ -48,6 +48,9 @@ class ChatCompletionRepositoryImpl @Inject constructor(
             return flowOf(ChatEvent.Error(GeckoError(ErrorKind.ContextTooLong, configId = configId)))
         }
         val budgetedHistory = expandedHistory.trimToContextBudget(contextLimit)
+        if (model?.definitelyRejectsImages == true && budgetedHistory.any { it.attachmentImageBase64 != null }) {
+            return flowOf(ChatEvent.Error(GeckoError(ErrorKind.ImagesNotSupported, configId = configId)))
+        }
         return providerFactory.create(config.providerId, apiKey, config.baseUrlOverride).sendMessage(budgetedHistory, modelId, stream && model?.supportsStreaming != false)
     }
 

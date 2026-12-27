@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
 import com.gecko.core.model.chat.DocumentAttachment
 import com.gecko.core.model.chat.ChatDraft
@@ -75,7 +74,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,21 +95,30 @@ import kotlinx.coroutines.launch
 fun MessageComposer(
     isGenerating: Boolean,
     sendOnEnter: Boolean,
-    onSend: (text: String, attachmentBase64: String?) -> Boolean,
+    onSend: suspend (text: String, attachmentBase64: String?) -> Boolean,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     suggestedPrompt: String? = null,
     onSuggestionConsumed: () -> Unit = {},
     initialDraft: ChatDraft = ChatDraft(),
     onDraftChange: (ChatDraft) -> Unit = {},
-    onSendDocument: ((String, String?, DocumentAttachment) -> Boolean)? = null,
+    onSendDocument: (suspend (String, String?, DocumentAttachment) -> Boolean)? = null,
     draftError: String? = null,
 ) {
     val context = LocalContext.current
     // Leave room for the keyboard and action row, including on short screens with large text.
     val maxInputHeight = (LocalConfiguration.current.screenHeightDp * 0.2f).coerceIn(56f, 144f).dp
     val scope = rememberCoroutineScope()
-    var text by rememberSaveable { mutableStateOf(initialDraft.text) }
+    var draft by remember { mutableStateOf(initialDraft) }
+    var isSavingMessage by remember { mutableStateOf(false) }
+    val saveDraft by rememberUpdatedState(onDraftChange)
+    fun updateDraft(value: ChatDraft) {
+        draft = value
+        saveDraft(value)
+    }
+    val text = draft.text
+    val attachmentBase64 = draft.imageBase64
+    val document = draft.document
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusInteraction = remember { MutableInteractionSource() }
@@ -124,24 +131,15 @@ fun MessageComposer(
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(suggestedPrompt) {
         if (suggestedPrompt != null) {
-            text = suggestedPrompt
+            if (!isSavingMessage) updateDraft(draft.copy(text = suggestedPrompt))
             inputFocus.requestFocus()
             keyboard?.show()
             onSuggestionConsumed()
         }
     }
-    var attachmentBase64 by remember { mutableStateOf(initialDraft.imageBase64) }
-    var document by remember { mutableStateOf(initialDraft.document) }
     var attachmentMenu by remember { mutableStateOf(false) }
     var attachmentError by remember { mutableStateOf<String?>(null) }
-    // Read live state at disposal too: a successful first send may change the chat key before
-    // this composer gets another recomposition. A cached snapshot would resurrect its old draft.
-    val latestDraft = { ChatDraft(text, attachmentBase64, document) }
-    val saveDraft by rememberUpdatedState(onDraftChange)
-    LaunchedEffect(Unit) {
-        snapshotFlow { latestDraft() }.collect { saveDraft(it) }
-    }
-    DisposableEffect(Unit) { onDispose { saveDraft(latestDraft()) } }
+    // Persist actual edits only. Mounting or disposing a stale editor must never restore deleted data.
     var isEncodingAttachment by remember { mutableStateOf(false) }
     var isListening by remember { mutableStateOf(false) }
 
@@ -151,8 +149,8 @@ fun MessageComposer(
             attachmentError = null
             scope.launch {
                 try {
-                    document = readDocument(context, uri)
-                    attachmentBase64 = null
+                    val source = readDocument(context, uri)
+                    updateDraft(draft.copy(document = source, imageBase64 = null))
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
                     attachmentError = if (error is com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException)
@@ -169,8 +167,9 @@ fun MessageComposer(
             isEncodingAttachment = true
             scope.launch {
                 try {
-                    attachmentBase64 = encodeImageAttachment(context, uri)
-                    document = null
+                    val image = encodeImageAttachment(context, uri)
+                        ?: throw IllegalArgumentException("Unreadable image")
+                    updateDraft(draft.copy(imageBase64 = image, document = null))
                     attachmentError = null
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { attachmentError = "Couldn't read that image. Try another file." }
@@ -205,8 +204,9 @@ fun MessageComposer(
                 val spokenText = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
-                if (!spokenText.isNullOrBlank()) {
-                    text = if (text.isBlank()) spokenText else "$text $spokenText"
+                if (!spokenText.isNullOrBlank() && !isSavingMessage) {
+                    val currentText = draft.text
+                    updateDraft(draft.copy(text = if (currentText.isBlank()) spokenText else "$currentText $spokenText"))
                 }
             }
             override fun onPartialResults(partialResults: android.os.Bundle?) = Unit
@@ -244,17 +244,22 @@ fun MessageComposer(
     }
 
     fun send() {
-        if (isGenerating || isEncodingAttachment) return
+        if (isGenerating || isEncodingAttachment || isSavingMessage) return
         if (text.isBlank() && attachmentBase64 == null && document == null) return
-        val source = document
-        val accepted = if (source != null) onSendDocument?.invoke(text, attachmentBase64, source) == true
-            else onSend(text, attachmentBase64)
-        if (accepted) {
-            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            text = ""
-            attachmentBase64 = null
-            document = null
-            onDraftChange(ChatDraft())
+        val submitted = draft
+        isSavingMessage = true
+        scope.launch {
+            try {
+                val source = submitted.document
+                val saved = if (source != null) onSendDocument?.invoke(submitted.text, submitted.imageBase64, source) == true
+                    else onSend(submitted.text, submitted.imageBase64)
+                if (saved && draft == submitted) {
+                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    updateDraft(ChatDraft())
+                }
+            } finally {
+                isSavingMessage = false
+            }
         }
     }
 
@@ -276,7 +281,7 @@ fun MessageComposer(
                         Text(source.pageCount?.let { "$it pages · Text ready" } ?: "Text ready",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    GeckoIconButton(onClick = { document = null }) {
+                    GeckoIconButton(onClick = { updateDraft(draft.copy(document = null)) }, enabled = !isSavingMessage) {
                         Icon(Icons.Outlined.Close, "Remove document")
                     }
                 }
@@ -289,13 +294,16 @@ fun MessageComposer(
                 exit = fadeOut(tween(GeckoMotion.DURATION_QUICK)) + shrinkVertically(tween(GeckoMotion.DURATION_QUICK)),
             ) {
                 attachmentBase64?.let { base64 ->
-                    AttachmentPreviewChip(base64 = base64, onRemove = { attachmentBase64 = null })
+                    AttachmentPreviewChip(base64 = base64, onRemove = {
+                        if (!isSavingMessage) updateDraft(draft.copy(imageBase64 = null))
+                    })
                 }
             }
                 TextField(
                     value = text,
                     interactionSource = focusInteraction,
-                    onValueChange = { text = it },
+                    onValueChange = { updateDraft(draft.copy(text = it)) },
+                    readOnly = isSavingMessage,
                     modifier = Modifier.fillMaxWidth().heightIn(max = maxInputHeight).focusRequester(inputFocus),
                     placeholder = { Text("Message Gecko…") },
                     maxLines = 6,
@@ -316,7 +324,7 @@ fun MessageComposer(
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
-                        .clickable(enabled = !isEncodingAttachment) {
+                        .clickable(enabled = !isEncodingAttachment && !isSavingMessage) {
                             attachmentMenu = true
                         },
                     contentAlignment = Alignment.Center,
@@ -355,7 +363,7 @@ fun MessageComposer(
                         onClick = onStop,
                     )
                 } else {
-                    GeckoIconButton(onClick = ::onMicClick, enabled = speechRecognizer != null) {
+                    GeckoIconButton(onClick = ::onMicClick, enabled = speechRecognizer != null && !isSavingMessage) {
                         Icon(
                             imageVector = if (isListening) Icons.Filled.FilledMic else Icons.Outlined.Mic,
                             contentDescription = if (isListening) "Stop voice input" else "Voice input",
@@ -366,7 +374,7 @@ fun MessageComposer(
                             },
                         )
                     }
-                    val canSend = !isEncodingAttachment && (text.isNotBlank() || attachmentBase64 != null || document != null)
+                    val canSend = !isEncodingAttachment && !isSavingMessage && (text.isNotBlank() || attachmentBase64 != null || document != null)
                     ComposerActionButton(
                         icon = Icons.Filled.ArrowUpward,
                         contentDescription = "Send message",
