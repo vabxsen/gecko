@@ -149,7 +149,7 @@ fun GeckoError.copyForUser(): ErrorCopy {
             title = "This address isn't secure",
             explanation = "Gecko only uses http:// for servers on your own network, so your key " +
                 "never crosses the internet unencrypted. Change ${endpointHost ?: "the custom address"} " +
-                "to an https:// address.",
+                "to an https:// address, or use the server's local IP address.",
             fix = ErrorFix.OpenProviderKey,
             fixLabel = "Edit address",
             shortLabel = "Insecure address",

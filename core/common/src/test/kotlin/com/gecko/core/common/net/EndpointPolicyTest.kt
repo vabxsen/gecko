@@ -1,5 +1,6 @@
 package com.gecko.core.common.net
 
+import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +17,18 @@ class EndpointPolicyTest {
     @Test fun publicAddressesDoNot() {
         listOf("api.openai.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1", "2001:4860::8888",
             "999.1.1.1", "", "evil.local.example.com", "134744072", "0x08080808", "010.0.0.1").forEach { assertFalse(it, EndpointPolicy.isLocalNetworkHost(it)) }
+    }
+
+    @Test fun connectedAddressesAreJudgedByRange() {
+        fun local(address: String) = EndpointPolicy.isLocalNetworkAddress(InetAddress.getByName(address))
+        listOf("127.0.0.1", "10.0.2.2", "192.168.1.20", "172.16.0.5", "100.101.102.103", "::1", "fe80::1", "fd12:3456::1",
+            "::ffff:192.168.1.20").forEach { assertTrue(it, local(it)) }
+        listOf("8.8.8.8", "172.32.0.1", "203.0.113.7", "0.0.0.0", "2001:4860::8888", "::ffff:8.8.8.8").forEach { assertFalse(it, local(it)) }
+    }
+
+    @Test fun onlyAnIpAddressIsALiteral() {
+        listOf("192.168.1.20", "::1", "[fd12::1]").forEach { assertTrue(it, EndpointPolicy.isLocalNetworkLiteral(it)) }
+        listOf("nas", "localhost", "ollama.local", "8.8.8.8", "2001:4860::8888").forEach { assertFalse(it, EndpointPolicy.isLocalNetworkLiteral(it)) }
     }
 
     @Test fun plainHttpIsAcceptedOnlyForTheLocalNetwork() {

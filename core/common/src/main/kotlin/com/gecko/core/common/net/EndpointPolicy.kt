@@ -17,9 +17,12 @@ enum class BaseUrlProblem {
  *
  * Self-hosted servers (Ollama, LM Studio, a llama.cpp box) usually speak only http:// on the local
  * network, and refusing them outright made custom base URLs useless for exactly the people who
- * need them. Anything that could be on the public internet still has to use https://. The check
- * is purely lexical: resolving a name to decide would itself leak it, and a public name can point
- * at a private address anyway.
+ * need them. Anything that could be on the public internet still has to use https://.
+ *
+ * An address the user types is judged by its text alone ([isLocalNetworkHost]): resolving a name to
+ * decide would itself leak it, and a public name can point at a private address anyway. A name can
+ * also be local-looking and still lead to the internet, so the network client checks the address it
+ * actually connected to as well ([isLocalNetworkAddress]).
  */
 object EndpointPolicy {
 
@@ -31,12 +34,27 @@ object EndpointPolicy {
         val host = rawHost.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase()
         if (host.isEmpty()) return false
         if (host == "localhost" || LOCAL_SUFFIXES.any(host::endsWith)) return true
-        if (IPV4.matches(host)) return isPrivateIpv4(host)
-        // A literal never triggers a DNS lookup; anything with a colon here can only be one.
-        if (':' in host) return isPrivateIpv6(host)
+        if (IPV4.matches(host) || ':' in host) return isLocalNetworkLiteral(host)
         // A single-label name ("nas", "gaming-pc") only resolves on the local network. A bare number
         // isn't a name: resolvers read 134744072 and 0x08080808 as the public address 8.8.8.8.
         return '.' !in host && !NUMERIC_HOST.matches(host)
+    }
+
+    /** Whether [rawHost] is itself a local IP address, rather than a name that has to be looked up. */
+    fun isLocalNetworkLiteral(rawHost: String): Boolean {
+        val host = rawHost.trim().removePrefix("[").removeSuffix("]")
+        if (IPV4.matches(host)) return isPrivateIpv4(host)
+        // A literal never triggers a DNS lookup; anything with a colon here can only be one.
+        return ':' in host && runCatching { InetAddress.getByName(host) }.getOrNull()?.let(::isLocalNetworkAddress) == true
+    }
+
+    /** Whether an address that was looked up or connected to is on the user's own network. */
+    fun isLocalNetworkAddress(address: InetAddress): Boolean {
+        val bytes = address.address
+        if (bytes.size == 4) return isPrivateIpv4(bytes.joinToString(".") { (it.toInt() and 0xFF).toString() })
+        return address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress ||
+            // Unique local addresses, fc00::/7 — IPv6's equivalent of 192.168.x.x.
+            bytes.first().toInt() and 0xFE == 0xFC
     }
 
     /** The host of a custom base URL when it's on the user's own network, otherwise null. */
@@ -70,13 +88,5 @@ object EndpointPolicy {
             (a == 169 && b == 254) ||
             // Carrier-grade NAT range, which is also where Tailscale puts its devices.
             (a == 100 && b in 64..127)
-    }
-
-    private fun isPrivateIpv6(host: String): Boolean {
-        val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
-        val first = address.address.first().toInt() and 0xFF
-        return address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress ||
-            // Unique local addresses, fc00::/7 — IPv6's equivalent of 192.168.x.x.
-            (address.address.size == 16 && first and 0xFE == 0xFC)
     }
 }
